@@ -32,7 +32,7 @@ An IoT-enabled attendance system that replaces manual paper logs. Students tap a
 2. **Automated attendance and absence tracking:** running counts of present, late, absent, and excused days.
 3. **Schedule verification and out-of-bounds alerts:** flags scans that do not match the section's class schedule.
 4. **Threshold notifications:** highlights students approaching or exceeding the allowed number of absences.
-5. **Role-based dashboards and reports:** Admin, Teacher, and Student views, with daily/weekly summaries and CSV, Excel, and PDF export.
+5. **Role-based dashboards and reports:** Admin, Teacher, and Student views, with daily/weekly summaries and CSV and Excel export.
 6. **Secure login:** BCrypt-hashed passwords with role-based access.
 
 ## How It Works
@@ -93,6 +93,7 @@ This is a Maven project with the following folders:
 | `database/` | `schema.sql`: the full database schema and sample data. Also serves as a backup if the JDBC connection to the database fails. |
 | `documentation/` | Project PDFs: title page, flowchart, Gantt chart, system documentation format, oral defense guide. |
 | `figma/` | The design sketches of the dashboards and panels (light and dark modes). |
+| `flash/` | The C++ firmware for the NodeMCU scanner (PlatformIO project). |
 | `iot/` | Pinouts and schematic references for the RFID reader and NodeMCU. |
 | `slides/` | PowerPoint slides for the oral presentation. |
 | `src/` | The main source code. |
@@ -126,7 +127,15 @@ Run `database/schema.sql` in MySQL Workbench (File > Open SQL Script, then Execu
 
 > **Warning:** the script begins with `DROP DATABASE IF EXISTS smart_attendance;`, so it erases any existing data in that database.
 
-The sample accounts in the script use **placeholder password hashes**. Generate real hashes with `BCrypt.hashpw("yourPassword", BCrypt.gensalt())` and replace them, or the login will reject those accounts.
+The schema includes three test accounts with simple passwords:
+
+| Username | Password | Role |
+|---|---|---|
+| `admin` | `admin123` | Admin |
+| `t.delossantos` | `teacher123` | Teacher |
+| `s.sample1` | `student123` | Student |
+
+Change these credentials before using the application outside a local test environment.
 
 ### 2. Configure the connection
 
@@ -149,7 +158,7 @@ Open the project in IntelliJ IDEA and click **Reload All Maven Projects**.
 
 ### 4. Run
 
-The application's entry point is still being built. Once it is in place, run it from IntelliJ with the main class.
+Run `com.Core` from IntelliJ. To browse the UI without MySQL or credentials, click **Preview pages without signing in** on the login screen and choose a role. Preview mode is read-only and uses sample display data.
 
 ## Front-End Development
 
@@ -262,6 +271,16 @@ Below are the reference pictures of the pinouts of each components:
 A rough `schematic diagram` & `wiring` are shown below to be used as a reference for the final implementation:
 
 ![image_588f4d6e.jpg](iot/image_588f4d6e.jpg)![image_ee10702f.jpg](iot/image_ee10702f.jpg)
+
+### Firmware
+
+The C++ firmware for the final build lives in [`flash/`](flash/README.md) and is
+built with PlatformIO. It reads the card on the MFRC522 over SPI (HSPI), drives
+the SSD1315 OLED over I2C, publishes the UID to `attendance/scan`, and shows the
+validation result it receives back on `attendance/result`. Wiring, the MQTT
+payload contract, and the build commands are documented in
+[`flash/README.md`](flash/README.md).
+
 ## Integration
 
 Full system integration connects three parts: the ESP8266 firmware publishing UIDs, the MQTT broker, and the Java application subscribing and writing to MySQL. In the Java application:

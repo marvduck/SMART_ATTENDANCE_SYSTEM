@@ -156,16 +156,16 @@ FROM students s
 LEFT JOIN attendance_records a ON a.student_id = s.student_id
 GROUP BY s.student_id, s.lrn, s.full_name, s.section_id;
 
--- TEST DATA ONLY: replace placeholder password hashes with real BCrypt hashes before login.
+-- TEST DATA ONLY. Logins: admin/admin123, t.delossantos/teacher123, s.sample1/student123.
 INSERT INTO settings (setting_key, setting_value, description) VALUES
     ('absence_threshold',       '10', 'Max allowed absences before drop/expulsion flag'),
     ('absence_warning_offset',  '2',  'Warn when student is this many absences from threshold'),
     ('late_grace_minutes',      '15', 'Minutes after start time before a student is marked LATE');
 
 INSERT INTO users (username, password_hash, role) VALUES
-    ('admin',    '$2a$10$REPLACE_WITH_REAL_BCRYPT_HASH_000000000000000000000000', 'ADMIN'),
-    ('t.delossantos', '$2a$10$REPLACE_WITH_REAL_BCRYPT_HASH_000000000000000000000000', 'TEACHER'),
-    ('s.sample1', '$2a$10$REPLACE_WITH_REAL_BCRYPT_HASH_000000000000000000000000', 'STUDENT');
+    ('admin',         '$2a$10$nt2INU/l5RUNzHCBgpU6JOG5jOfygQXSnA8W.AUVKkgyHd98jpu0q', 'ADMIN'),
+    ('t.delossantos', '$2a$10$bL/OnElUs5tUTMeYwMSojORtFoyaMFU0ESno/34xF/IhNay2iJpzK', 'TEACHER'),
+    ('s.sample1',     '$2a$10$CDMWMaFxLF6gNdtxs4JJzeSITZVk80Y8IGbOrnEnZAz1GHuLkdrka', 'STUDENT');
 
 INSERT INTO teachers (user_id, employee_no, full_name, email) VALUES
     (2, 'T-0001', 'Ryan John D. Delos Santos', 'rjdelossantos@example.com');

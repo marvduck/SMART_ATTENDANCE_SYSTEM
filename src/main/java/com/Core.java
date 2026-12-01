@@ -32,13 +32,26 @@ import com.model.Teacher;
 import com.model.User;
 import com.ui.AttendanceTheme;
 import com.ui.LoginFrame;
+import com.opencsv.CSVWriter;
+import org.apache.poi.ss.usermodel.Cell;
+import org.apache.poi.ss.usermodel.CellStyle;
+import org.apache.poi.ss.usermodel.FillPatternType;
+import org.apache.poi.ss.usermodel.Font;
+import org.apache.poi.ss.usermodel.HorizontalAlignment;
+import org.apache.poi.ss.usermodel.IndexedColors;
+import org.apache.poi.ss.usermodel.Sheet;
+import org.apache.poi.ss.usermodel.Workbook;
+import org.apache.poi.ss.util.CellRangeAddress;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.mindrot.jbcrypt.BCrypt;
 
 import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
 import java.io.File;
-import java.io.FileWriter;
 import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -79,6 +92,7 @@ public final class Core {
     /** Call once from main before any window opens. */
     public static void start() {
         Runtime.getRuntime().addShutdownHook(new Thread(JDBC::close, "db-close"));
+        Runtime.getRuntime().addShutdownHook(new Thread(com.mqtt.MqttListener::stop, "mqtt-close"));
     }
 
     /** Launches the Swing application. */
@@ -93,6 +107,10 @@ public final class Core {
     public static boolean dbOnline() {
         try { return JDBC.testConnection(); } catch (Exception e) { return false; }
     }
+
+    public static boolean mqttOnline()  { return com.mqtt.MqttListener.isConnected(); }
+    public static void    mqttStart()   { com.mqtt.MqttListener.start(); }
+    public static void    mqttStop()    { com.mqtt.MqttListener.stop(); }
 
     /** Runs {@code work} on a worker thread and hands the result to {@code ok} on the Swing thread. */
     public static <T> void async(Callable<T> work, Consumer<T> ok, Consumer<Throwable> fail) {
@@ -363,6 +381,57 @@ public final class Core {
                 s.guardianContact() == null ? "—" : s.guardianContact()));
     }
 
+    public record StudentEdit(int studentId, String fullName, String lrn, int gradeLevel,
+                              Integer sectionId, String guardianContact, String status) {}
+
+    public static Optional<StudentEdit> studentForEdit(int studentId) {
+        return studentDao.findById(studentId).map(s -> new StudentEdit(s.studentId(), s.fullName(), s.lrn(),
+                s.gradeLevel(), s.sectionId(), s.guardianContact(), nice(s.status())));
+    }
+
+    public static int addStudent(String fullName, String lrn, int grade, Integer sectionId,
+                                 String guardian, String username, String password) {
+        if (fullName == null || fullName.isBlank()) throw new UserError("Enter the student's name.");
+        if (lrn == null || !lrn.trim().matches("\\d{12}")) throw new UserError("LRN must be 12 digits.");
+        if (grade < 11 || grade > 12) throw new UserError("Grade must be 11 or 12.");
+        String cleanLrn = lrn.trim();
+        if (studentDao.existsByLrn(cleanLrn)) throw new UserError("That LRN is already registered.");
+        Student s = Student.create(cleanLrn, fullName.trim(), grade, sectionId,
+                guardian == null || guardian.isBlank() ? null : guardian.trim());
+        if (username != null && !username.isBlank()) {
+            if (password == null || password.length() < 8) throw new UserError("Password must be at least 8 characters.");
+            String cleanUser = username.trim();
+            if (userDao.existsByUsername(cleanUser)) throw new UserError("That username is already taken.");
+            return studentDao.insertWithAccount(
+                    User.create(cleanUser, BCrypt.hashpw(password, BCrypt.gensalt(10)), com.model.Role.STUDENT), s);
+        }
+        return studentDao.insert(s);
+    }
+
+    public static void updateStudent(int studentId, String fullName, String lrn, int grade,
+                                     Integer sectionId, String guardian, String status) {
+        Student existing = studentDao.findById(studentId)
+                .orElseThrow(() -> new UserError("That student no longer exists."));
+        if (fullName == null || fullName.isBlank()) throw new UserError("Enter the student's name.");
+        if (lrn == null || !lrn.trim().matches("\\d{12}")) throw new UserError("LRN must be 12 digits.");
+        if (grade < 11 || grade > 12) throw new UserError("Grade must be 11 or 12.");
+        String cleanLrn = lrn.trim();
+        if (!existing.lrn().equals(cleanLrn) && studentDao.existsByLrn(cleanLrn))
+            throw new UserError("That LRN is already registered.");
+        StudentStatus st = switch (status == null ? "" : status.trim().toLowerCase(Locale.ROOT)) {
+            case "dropped" -> StudentStatus.DROPPED;
+            case "transferred" -> StudentStatus.TRANSFERRED;
+            case "graduated" -> StudentStatus.GRADUATED;
+            default -> StudentStatus.ENROLLED;
+        };
+        studentDao.update(new Student(studentId, existing.userId(), cleanLrn, fullName.trim(), grade,
+                sectionId, guardian == null || guardian.isBlank() ? null : guardian.trim(), st, null));
+    }
+
+    public static void deleteStudent(int studentId) {
+        studentDao.delete(studentId);
+    }
+
     // Admin > Teachers & sections
 
     public record TeachersSections(int teachers, int sections, int advisers, int withoutAdviser,
@@ -400,6 +469,47 @@ public final class Core {
     }
 
     public static void setAdviser(int sectionId, Integer teacherId) { sectionDao.setAdviser(sectionId, teacherId); }
+
+    public record TeacherEdit(int teacherId, String fullName, String employeeNo, String email, String contactNo) {}
+
+    public static Optional<TeacherEdit> teacherForEdit(int teacherId) {
+        return teacherDao.findById(teacherId).map(t -> new TeacherEdit(t.teacherId(), t.fullName(),
+                t.employeeNo(), t.email(), t.contactNo()));
+    }
+
+    public static int addTeacher(String fullName, String employeeNo, String email, String contact,
+                                 String username, String password) {
+        if (fullName == null || fullName.isBlank()) throw new UserError("Enter the teacher's name.");
+        if (employeeNo == null || employeeNo.isBlank()) throw new UserError("Enter the employee number.");
+        if (username == null || username.isBlank()) throw new UserError("Enter a login username.");
+        if (password == null || password.length() < 8) throw new UserError("Password must be at least 8 characters.");
+        String cleanNo = employeeNo.trim();
+        if (teacherDao.existsByEmployeeNo(cleanNo)) throw new UserError("That employee number is already registered.");
+        String cleanUser = username.trim();
+        if (userDao.existsByUsername(cleanUser)) throw new UserError("That username is already taken.");
+        Teacher t = Teacher.create(cleanNo, fullName.trim(),
+                email == null || email.isBlank() ? null : email.trim(),
+                contact == null || contact.isBlank() ? null : contact.trim());
+        return teacherDao.insertWithAccount(
+                User.create(cleanUser, BCrypt.hashpw(password, BCrypt.gensalt(10)), com.model.Role.TEACHER), t);
+    }
+
+    public static void updateTeacher(int teacherId, String fullName, String employeeNo, String email, String contact) {
+        Teacher existing = teacherDao.findById(teacherId)
+                .orElseThrow(() -> new UserError("That teacher no longer exists."));
+        if (fullName == null || fullName.isBlank()) throw new UserError("Enter the teacher's name.");
+        if (employeeNo == null || employeeNo.isBlank()) throw new UserError("Enter the employee number.");
+        String cleanNo = employeeNo.trim();
+        if (!existing.employeeNo().equals(cleanNo) && teacherDao.existsByEmployeeNo(cleanNo))
+            throw new UserError("That employee number is already registered.");
+        teacherDao.update(new Teacher(teacherId, existing.userId(), cleanNo, fullName.trim(),
+                email == null || email.isBlank() ? null : email.trim(),
+                contact == null || contact.isBlank() ? null : contact.trim()));
+    }
+
+    public static void deleteTeacher(int teacherId) {
+        teacherDao.deleteWithAccount(teacherId);
+    }
 
     // Admin > Class schedules
 
@@ -670,23 +780,60 @@ public final class Core {
         return rows;
     }
 
-    /** Plain CSV export (quotes values that contain commas, quotes or line breaks). */
     public static void exportCsv(File file, String[] header, Object[][] rows) throws IOException {
-        try (FileWriter w = new FileWriter(file, java.nio.charset.StandardCharsets.UTF_8)) {
-            w.write(csvLine(header));
-            for (Object[] r : rows) w.write(csvLine(r));
+        try (CSVWriter writer = new CSVWriter(Files.newBufferedWriter(file.toPath(), StandardCharsets.UTF_8))) {
+            writer.writeNext(csvValues(header));
+            for (Object[] row : rows) writer.writeNext(csvValues(row));
         }
     }
 
-    private static String csvLine(Object[] cells) {
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < cells.length; i++) {
-            String v = cells[i] == null ? "" : String.valueOf(cells[i]);
-            if (v.contains(",") || v.contains("\"") || v.contains("\n") || v.contains("\r"))
-                v = "\"" + v.replace("\"", "\"\"") + "\"";
-            sb.append(i == 0 ? "" : ",").append(v);
+    private static String[] csvValues(Object[] cells) {
+        String[] values = new String[cells.length];
+        for (int i = 0; i < cells.length; i++) values[i] = cells[i] == null ? "" : String.valueOf(cells[i]);
+        return values;
+    }
+
+    public static void exportXlsx(File file, String title, String[] header, Object[][] rows) throws IOException {
+        try (Workbook book = new XSSFWorkbook()) {
+            Sheet sheet = book.createSheet(sheetName(title));
+            CellStyle head = book.createCellStyle();
+            Font bold = book.createFont();
+            bold.setBold(true);
+            bold.setColor(IndexedColors.WHITE.getIndex());
+            head.setFont(bold);
+            head.setFillForegroundColor(IndexedColors.DARK_BLUE.getIndex());
+            head.setFillPattern(FillPatternType.SOLID_FOREGROUND);
+            head.setAlignment(HorizontalAlignment.CENTER);
+
+            org.apache.poi.ss.usermodel.Row headerRow = sheet.createRow(0);
+            int[] widths = new int[header.length];
+            for (int c = 0; c < header.length; c++) {
+                headerRow.createCell(c).setCellValue(header[c]);
+                headerRow.getCell(c).setCellStyle(head);
+                widths[c] = String.valueOf(header[c]).length();
+            }
+            for (Object[] values : rows) {
+                org.apache.poi.ss.usermodel.Row row = sheet.createRow(sheet.getLastRowNum() + 1);
+                for (int c = 0; c < values.length; c++) {
+                    Object value = values[c];
+                    Cell cell = row.createCell(c);
+                    if (value instanceof Number number) cell.setCellValue(number.doubleValue());
+                    else cell.setCellValue(value == null ? "" : String.valueOf(value));
+                    widths[c] = Math.max(widths[c], value == null ? 0 : String.valueOf(value).length());
+                }
+            }
+            sheet.createFreezePane(0, 1);
+            sheet.setAutoFilter(new CellRangeAddress(0, 0, rows.length, header.length - 1));
+            for (int c = 0; c < header.length; c++)
+                sheet.setColumnWidth(c, Math.min(48, Math.max(12, widths[c] + 2)) * 256);
+            try (OutputStream out = Files.newOutputStream(file.toPath())) { book.write(out); }
         }
-        return sb.append("\r\n").toString();
+    }
+
+    private static String sheetName(String title) {
+        String clean = title == null ? "" : title.replaceAll("[\\\\/?*\\[\\]:]", "_").trim();
+        if (clean.isEmpty()) return "Report";
+        return clean.length() > 31 ? clean.substring(0, 31) : clean;
     }
 
     // Teacher
@@ -924,9 +1071,11 @@ public final class Core {
     public static StudentOverview studentOverview() {
         int id = myStudentId();
         LocalDate today = LocalDate.now();
-        StudentAttendanceSummary sum = attendanceDao.findSummary(id).orElseThrow(() -> new UserError("No attendance summary yet."));
-        int attended = sum.presentDays() + sum.lateDays();
-        int total = attended + sum.absentDays() + sum.excusedDays();
+        StudentAttendanceSummary sum = attendanceDao.findSummary(id).orElse(null);
+        int attended = sum == null ? 0 : sum.presentDays() + sum.lateDays();
+        int absent = sum == null ? 0 : sum.absentDays();
+        int excused = sum == null ? 0 : sum.excusedDays();
+        int total = attended + absent + excused;
 
         StringBuilder states = new StringBuilder();
         for (AttendanceRecord r : attendanceDao.findByStudentBetween(id, today.withDayOfMonth(1), today.withDayOfMonth(today.lengthOfMonth()))) {
@@ -951,7 +1100,7 @@ public final class Core {
         }
         String card = cardDao.findActiveByStudent(id).map(c -> "RFID card ending in " + last4(c.cardUid()) + " · Active").orElse("No active RFID card");
         List<ExcusedAbsence> ex = excusedDao.findByStudent(id);
-        return new StudentOverview(attended, sum.absentDays(), sum.excusedDays(), total,
+        return new StudentOverview(attended, absent, excused, total,
                 total == 0 ? "0%" : Math.round(100.0 * attended / total) + "%", states.toString().trim(), recent, status,
                 now.map(r -> time(r.timeIn())).orElse("—"), now.map(r -> r.timeOut() == null ? "Not yet" : time(r.timeOut())).orElse("Not yet"),
                 classLine, sched, card, ex.isEmpty() ? null : longDate(ex.get(0).absenceDate()), ex.isEmpty() ? null : ex.get(0).reason(), ex.size());

@@ -496,6 +496,7 @@ public final class Ui {
     /** Parses day/state pairs such as "2P 3A" for {@link #monthCalendar}. */
     public static Map<Integer, Character> states(String spec) {
         Map<Integer, Character> m = new HashMap<>();
+        if (spec == null || spec.isBlank()) return m;
         for (String t : spec.trim().split("\\s+"))
             m.put(Integer.parseInt(t.substring(0, t.length() - 1)), t.charAt(t.length() - 1));
         return m;

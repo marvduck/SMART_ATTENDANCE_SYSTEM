@@ -1,12 +1,12 @@
 package com.ui;
 
+import com.Core;
+
 import javax.swing.*;
 import java.awt.*;
 import java.util.concurrent.ThreadLocalRandom;
 
 public class LoginFrame extends JFrame {
-
-    /** Preview-only login; real authentication and database wiring are pending. */
 
     private static final String[] BACKGROUNDS = {
             "/img/IMG_f1a0216c-feb8-4cc4-8251-7af482c734b3.jpg",
@@ -16,16 +16,15 @@ public class LoginFrame extends JFrame {
 
     private final Image background = loadImage(BACKGROUNDS[
             ThreadLocalRandom.current().nextInt(BACKGROUNDS.length)]);
-    private int roleIndex = 0;
     private final JTextField username = Ui.field("Username", 18);
     private final JPasswordField password = Ui.password("Password");
 
     public LoginFrame() {
         setTitle("DEIHS / Smart Attendance");
         setDefaultCloseOperation(EXIT_ON_CLOSE);
-        setSize(960, 660);
         setMinimumSize(new Dimension(760, 600));
-        setLocationRelativeTo(null);
+        setExtendedState(MAXIMIZED_BOTH);
+        setIconImage(LOGO);
         build();
     }
 
@@ -48,22 +47,24 @@ public class LoginFrame extends JFrame {
         Image logoImage = LOGO.getScaledInstance(76, 76, Image.SCALE_SMOOTH);
         logo.add(new JLabel(new ImageIcon(logoImage)));
 
-        JButton signIn = Ui.primary("Sign in");
-        signIn.addActionListener(e -> signIn());
+        JLabel error = Ui.label("", Font.PLAIN, 12f, p.danger());
+        error.setHorizontalAlignment(SwingConstants.CENTER);
 
-        JLabel status = Ui.label("SQL connected", Font.PLAIN, 11f, p.accent());
-        status.setIcon(Ui.dot(p.accent()));
+        JButton signIn = Ui.primary("Sign in");
+        signIn.addActionListener(e -> signIn(signIn, error));
+        JButton preview = Ui.outline("Preview pages without signing in");
+        preview.addActionListener(e -> openPreview());
+
+        JLabel status = Ui.label("Checking database…", Font.PLAIN, 11f, p.muted());
+        status.setIcon(Ui.dot(p.muted()));
         status.setIconTextGap(6);
         status.setHorizontalAlignment(SwingConstants.CENTER);
 
         card.add(Ui.stack(12, logo, brand, title, sub, Ui.gap(4),
                 Ui.labeled("Username", username),
                 Ui.labeled("Password", password),
-                Ui.labeled("Preview as", Ui.segmented(new String[]{"Administrator", "Teacher", "Student"}, roleIndex, i -> {
-                    roleIndex = i;
-                    build();
-                })),
-                Ui.gap(2), signIn, Ui.gap(2), Ui.sep(), status));
+                error,
+                Ui.gap(2), signIn, Ui.gap(2), preview, Ui.gap(2), Ui.sep(), status));
         card.setPreferredSize(new Dimension(420, card.getPreferredSize().height));
         root.add(card);
 
@@ -71,6 +72,19 @@ public class LoginFrame extends JFrame {
         getRootPane().setDefaultButton(signIn);
         revalidate();
         repaint();
+        checkDatabase(status, p);
+    }
+
+    private void checkDatabase(JLabel status, AttendanceTheme.Palette p) {
+        Core.async(Core::dbOnline, online -> {
+            status.setText(online ? "SQL connected" : "SQL offline");
+            status.setForeground(online ? p.accent() : p.danger());
+            status.setIcon(Ui.dot(online ? p.accent() : p.danger()));
+        }, e -> {
+            status.setText("SQL offline");
+            status.setForeground(p.danger());
+            status.setIcon(Ui.dot(p.danger()));
+        });
     }
 
     private static Image loadImage(String path) {
@@ -107,23 +121,49 @@ public class LoginFrame extends JFrame {
         }
     }
 
-    private void signIn() {
-        // TODO(db): authenticate an active user with BCrypt, load the role profile and update last login.
-        // Preview only: "Preview as" substitutes for the authenticated role.
-        AppShell.Role[] roles = {AppShell.Role.ADMIN, AppShell.Role.TEACHER, AppShell.Role.STUDENT};
-        String[][] who = {
-                {"School administrator", "Administrator"},
-                {"Ryan D. Delos Santos", "Teacher · Grade 11"},
-                {"Alex M. Reyes", "Student · 11 TechPro C"}};
+    private void openPreview() {
+        Object[] options = {"Admin", "Teacher", "Student"};
+        int choice = JOptionPane.showOptionDialog(this,
+                "Choose a workspace to preview.\nNo password or database connection is used.",
+                "Preview pages", JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE,
+                null, options, options[0]);
+        if (choice < 0) return;
+        AppShell.Role role = switch (choice) {
+            case 0 -> AppShell.Role.ADMIN;
+            case 1 -> AppShell.Role.TEACHER;
+            default -> AppShell.Role.STUDENT;
+        };
+        AppShell shell = new AppShell(role, "Preview user", "Sample data · read only", true);
         dispose();
-        new AppShell(roles[roleIndex], who[roleIndex][0], who[roleIndex][1]).setVisible(true);
+        shell.setVisible(true);
+    }
+
+    private void signIn(JButton button, JLabel error) {
+        error.setText("");
+        button.setEnabled(false);
+        button.setText("Signing in…");
+        Core.async(() -> Core.login(username.getText(), new String(password.getPassword())),
+                session -> {
+                    AppShell shell = new AppShell(AppShell.Role.valueOf(session.role().name()),
+                            session.name(), session.subtitle());
+                    dispose();
+                    shell.setVisible(true);
+                },
+                e -> {
+                    button.setEnabled(true);
+                    button.setText("Sign in");
+                    error.setText(centeredHtml(Core.describe(e)));
+                    password.selectAll();
+                    password.requestFocusInWindow();
+                });
+    }
+
+    private static String centeredHtml(String text) {
+        String safe = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
+        return "<html><div style='width:340px; text-align:center;'>" + safe + "</div></html>";
     }
 
     public static void main(String[] args) {
-        SwingUtilities.invokeLater(() -> {
-            AttendanceTheme.install(false);
-            // TODO(db): check JDBC.testConnection(), show failures and close the pool on exit.
-            new LoginFrame().setVisible(true);
-        });
+        Core.main(args);
     }
 }

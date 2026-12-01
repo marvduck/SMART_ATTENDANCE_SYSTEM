@@ -1,5 +1,6 @@
 package com.ui;
 
+import com.Core;
 import com.ui.AttendanceTheme.Palette;
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
@@ -26,21 +27,27 @@ public class AppShell extends JFrame {
     private static AppShell instance;
 
     private final Role role;
+    private final boolean preview;
     private final String userName, userSub;
     private final List<Nav> navs;
     private String selected;
     private JPanel content;
 
     public AppShell(Role role, String userName, String userSub) {
-        this.role = role; this.userName = userName; this.userSub = userSub;
+        this(role, userName, userSub, false);
+    }
+
+    public AppShell(Role role, String userName, String userSub, boolean preview) {
+        this.role = role; this.userName = userName; this.userSub = userSub; this.preview = preview;
         this.navs = navsFor(role);
         this.selected = navs.get(0).label();
         instance = this;
         setTitle("DEIHS / Smart Attendance");
         setDefaultCloseOperation(EXIT_ON_CLOSE);
         setMinimumSize(new Dimension(1100, 700));
-        setSize(1360, 860);
-        setLocationRelativeTo(null);
+        setExtendedState(MAXIMIZED_BOTH);
+        java.net.URL iconUrl = AppShell.class.getResource("/img/deihs-logo.png");
+        if (iconUrl != null) setIconImage(new ImageIcon(iconUrl).getImage());
         build();
     }
 
@@ -87,7 +94,7 @@ public class AppShell extends JFrame {
         content = new JPanel(new BorderLayout());
         content.setBackground(p.background());
         Nav nav = navs.stream().filter(n -> n.label().equals(selected)).findFirst().orElse(navs.get(0));
-        JScrollPane sp = new JScrollPane(nav.page().get());
+        JScrollPane sp = new JScrollPane(preview ? new PreviewPanel(role, nav.label()) : nav.page().get());
         sp.setBorder(null);
         sp.getVerticalScrollBar().setUnitIncrement(18);
         sp.getViewport().setBackground(p.background());
@@ -112,7 +119,7 @@ public class AppShell extends JFrame {
         c.gridx = 0; c.weightx = 1; c.fill = GridBagConstraints.HORIZONTAL; c.anchor = GridBagConstraints.NORTH;
         int y = 0;
         c.gridy = y++; c.insets = new Insets(18, 16, 18, 16); top.add(brand(), c);
-        c.gridy = y++; c.insets = new Insets(0, 16, 8, 16); top.add(Ui.caps(role.title), c);
+        c.gridy = y++; c.insets = new Insets(0, 16, 8, 16); top.add(Ui.caps(preview ? "Preview · " + role.title : role.title), c);
         for (Nav n : navs) {
             c.gridy = y++; c.insets = new Insets(2, 10, 0, 10);
             top.add(navItem(n), c);
@@ -132,8 +139,10 @@ public class AppShell extends JFrame {
         out.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
         out.addMouseListener(new MouseAdapter() {
             @Override public void mouseClicked(MouseEvent e) {
+                Core.logout();
+                LoginFrame login = new LoginFrame();
                 dispose();
-                new LoginFrame().setVisible(true);
+                login.setVisible(true);
             }
         });
         c.gridy = 2; c.insets = new Insets(0, 16, 14, 16); bottom.add(out, c);
@@ -152,7 +161,7 @@ public class AppShell extends JFrame {
         Palette p = Ui.p();
         JPanel b = Ui.transparent(new BorderLayout(10, 0));
         JComponent logo;
-        java.net.URL url = AppShell.class.getResource("/logo.png");   // Optional classpath logo.
+        java.net.URL url = AppShell.class.getResource("/img/deihs-logo.png");
         if (url != null) {
             Image img = new ImageIcon(url).getImage().getScaledInstance(38, 38, Image.SCALE_SMOOTH);
             logo = new JLabel(new ImageIcon(img));
@@ -199,18 +208,32 @@ public class AppShell extends JFrame {
         bar.setBorder(new javax.swing.border.CompoundBorder(
                 new MatteBorder(1, 0, 0, 0, p.border()), new EmptyBorder(5, 12, 5, 12)));
 
-        // TODO(db): use JDBC.testConnection() for the SQL status label.
-        JLabel sql = status("SQL connected", true);
-        JLabel mqtt = status("MQTT listener active", true);
-        JLabel rc = status("RC522 reader online", false);
+        JLabel sql = preview ? status("Preview data · SQL not used", true) : status("Checking SQL…", false);
+        if (!preview) Core.async(Core::dbOnline, online -> {
+            sql.setText(online ? "SQL connected" : "SQL offline");
+            sql.setForeground(online ? p.accent() : p.danger());
+            sql.setIcon(Ui.dot(online ? p.accent() : p.danger()));
+            sql.setIconTextGap(6);
+        });
+        JLabel mqtt = preview ? status("MQTT not configured", false) : status("Connecting to MQTT…", false);
+        if (!preview) {
+            Core.mqttStart();
+            Core.async(Core::mqttOnline, online -> {
+                mqtt.setText(online ? "MQTT connected" : "MQTT offline");
+                mqtt.setForeground(online ? p.accent() : p.danger());
+                mqtt.setIcon(Ui.dot(online ? p.accent() : p.danger()));
+                mqtt.setIconTextGap(6);
+            });
+        }
+        JLabel rc = status("RC522 not connected", false);
         bar.add(Ui.flow(18, sql, mqtt, rc), BorderLayout.WEST);
 
-        JLabel mid = Ui.small("Design preview · Sample records");
+        JLabel mid = Ui.small(preview ? "Offline preview · sample data" : "Database · smart_attendance");
         mid.setHorizontalAlignment(SwingConstants.CENTER);
         bar.add(mid, BorderLayout.CENTER);
 
         String now = LocalTime.now().format(DateTimeFormatter.ofPattern("hh:mm:ss a"));
-        bar.add(Ui.flow(18, Ui.small("Last synced  " + now), Ui.small("v1.0")), BorderLayout.EAST);
+        bar.add(Ui.flow(18, Ui.small(preview ? "Read only" : "Last synced  " + now), Ui.small("v1.0")), BorderLayout.EAST);
         return bar;
     }
 
