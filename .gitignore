@@ -42,5 +42,8 @@ build/
 .pioenvs
 .piolibdeps
 
+# Arduino IDE sketch generated from flash/src by flash/sync-arduino.ps1
+flash/arduino/
+
 # macOS
 .DS_Store

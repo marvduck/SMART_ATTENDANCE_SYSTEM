@@ -90,7 +90,7 @@ This is a Maven project with the following folders:
 
 | Folder | Contents |
 |---|---|
-| `database/` | `schema.sql`: the full database schema and sample data. Also serves as a backup if the JDBC connection to the database fails. |
+| `database/` | `schema.sql`: the full database schema and sample data; `mysql-example-data.txt`: rows for the MySQL command line. `schema.sql` also serves as a backup if the JDBC connection to the database fails. |
 | `documentation/` | Project PDFs: title page, flowchart, Gantt chart, system documentation format, oral defense guide. |
 | `figma/` | The design sketches of the dashboards and panels (light and dark modes). |
 | `flash/` | The C++ firmware for the NodeMCU scanner (PlatformIO project). |
@@ -123,9 +123,22 @@ Source packages:
 
 ### 1. Create the database
 
-Run `database/schema.sql` in MySQL Workbench (File > Open SQL Script, then Execute).
+Run `database/schema.sql` in MySQL Workbench (File > Open SQL Script, then Execute),
+or from the command line:
+
+```
+"C:\Program Files\MySQL\MySQL Server 8.0\bin\mysql.exe" -u root -p < database\schema.sql
+```
 
 > **Warning:** the script begins with `DROP DATABASE IF EXISTS smart_attendance;`, so it erases any existing data in that database.
+
+If the tables already exist and you only want to add rows, paste
+`database/mysql-example-data.txt` into the MySQL client instead. Every line is a
+comment or an SQL statement, so the whole file can be pasted or `SOURCE`d as-is,
+and it creates the `settings` table first if it is missing. Run it once on an
+empty database: the rows use fixed ids, so a second run fails on duplicate keys.
+The plaintext password for each test account is listed in that file and in the
+table below.
 
 The schema includes three test accounts with simple passwords:
 
@@ -142,15 +155,17 @@ Change these credentials before using the application outside a local test envir
 Edit `src/main/resources/db.properties`:
 
 ```properties
-db.host=127.0.0.1
-db.port=3307
+db.host=localhost
+db.port=3306
 db.name=smart_attendance
 db.user=root
 db.password=your_password_here
 db.pool.size=10
 ```
 
-Any value can be overridden at launch with a JVM flag, for example `-Ddb.port=3306`. The JDBC URL uses the `Asia/Manila` time zone.
+Any value can be overridden at launch with a JVM flag, for example `-Ddb.port=3307`. The JDBC URL uses the `Asia/Manila` time zone.
+
+`src/main/resources/db.properties` is tracked by git, so the password stored there is visible to anyone with the repository. Each developer should set their own local MySQL password, and the repository copy should be left without one before the project is published.
 
 ### 3. Load the Maven project
 
@@ -275,11 +290,18 @@ A rough `schematic diagram` & `wiring` are shown below to be used as a reference
 ### Firmware
 
 The C++ firmware for the final build lives in [`flash/`](flash/README.md) and is
-built with PlatformIO. It reads the card on the MFRC522 over SPI (HSPI), drives
+built with either Arduino IDE or PlatformIO; both compile the same `flash/src`
+code. It reads the card on the MFRC522 over SPI (HSPI), drives
 the SSD1315 OLED over I2C, publishes the UID to `attendance/scan`, and shows the
 validation result it receives back on `attendance/result`. Wiring, the MQTT
 payload contract, and the build commands are documented in
 [`flash/README.md`](flash/README.md).
+
+The SSD1315 panel has not arrived yet, so `flash/led/` provides a screenless
+build of the same firmware that reports the tap on a red LED instead: two long
+blinks for accepted, five quick blinks for rejected. `flash/sync-arduino.ps1`
+generates both sketches (`attendance_scanner` and `led_scanner`) from the shared
+sources, and the LED build is the one to flash today.
 
 ## Integration
 
@@ -300,8 +322,10 @@ Integration is in progress.
 | Database schema (`schema.sql`) | Done |
 | Maven setup and dependencies | Done |
 | `AppConfig` (database configuration) | Done |
+| Live MySQL connection (`localhost:3306`) and login | Verified |
 | DAO, service, model, MQTT, UI, and util classes | Files created, implementation pending |
-| ESP8266 firmware and RFID wiring | In progress |
+| ESP8266 firmware, screenless LED build | Compiles clean, ready to flash |
+| SSD1315 OLED panel | Hardware not received yet; code kept in `flash/src` |
 | Reports and exports | Not started |
 | Testing and integration | Not started |
 
